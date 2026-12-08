@@ -380,5 +380,12 @@ export function runWithSSRFProtection<T>(
   options: { allowPrivate?: boolean } = {},
   fn: () => Promise<T>
 ): Promise<T> {
+  // Cloudflare Workers provide Fetch natively but do not support Node's
+  // socket-based undici Agent. Keep application-level URL/redirect checks,
+  // while allowing the platform-native fetch implementation to make requests.
+  // Node runtimes retain connection-level DNS protection.
+  if (typeof (globalThis as { WebSocketPair?: unknown }).WebSocketPair !== 'undefined') {
+    return fn();
+  }
   return ssrfStorage.run({ active: true, allowPrivate: options.allowPrivate }, fn);
 }
