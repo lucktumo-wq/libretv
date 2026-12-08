@@ -70,6 +70,32 @@ describe('Archive Apple CMS Worker', () => {
     expect(body.list[0].vod_play_url).toBe('');
   });
 
+  it('允许包含点号的 Internet Archive identifier 并正常查询详情', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(response({
+      metadata: { title: 'Dotted Identifier Film' },
+      files: [{ name: 'film.mp4', format: 'MPEG4', size: '1000' }],
+    }));
+    const result = await handleRequest(
+      new Request('https://worker.example/?ac=videolist&ids=archive.film.2024'),
+      fetchImpl,
+    );
+    const body = await result.json();
+
+    expect(result.status).toBe(200);
+    expect(body.list[0].vod_id).toBe('archive.film.2024');
+    expect(body.list[0].vod_play_url).toContain('/download/archive.film.2024/film.mp4');
+  });
+
+  it('错误响应不设置可缓存的公共缓存头', async () => {
+    const result = await handleRequest(
+      new Request('https://worker.example/?ac=videolist&wd=sample'),
+      vi.fn().mockResolvedValue(new Response('upstream unavailable', { status: 503 })),
+    );
+
+    expect(result.status).toBe(502);
+    expect(result.headers.get('Cache-Control')).toBe('no-store');
+  });
+
   it('拒绝缺失关键词和非法 ID', async () => {
     const missingKeyword = await handleRequest(
       new Request('https://worker.example/?ac=videolist'),
