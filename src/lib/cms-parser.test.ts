@@ -10,9 +10,25 @@ import {
   parseDetail,
   parseDetailPageHtml,
   parseSearchList,
+  readCmsJsonResponse,
 } from './cms-parser';
 
 const source = { key: 'test', name: '测试源', url: 'https://api.example.com/provide/vod' };
+
+
+describe('readCmsJsonResponse', () => {
+  it('读取合法的 Apple CMS JSON 响应', async () => {
+    const response = new Response(JSON.stringify({ list: [] }));
+    await expect(readCmsJsonResponse(response)).resolves.toEqual({ list: [] });
+  });
+
+  it('对 HTML、纯文本等非 JSON 响应给出可操作提示', async () => {
+    const response = new Response('Hello World!');
+    await expect(readCmsJsonResponse(response)).rejects.toThrow(
+      /Apple CMS JSON 接口.*响应应包含 list 数组/
+    );
+  });
+});
 
 describe('parseSearchList', () => {
   it('解析标准搜索响应并补齐源信息', () => {
