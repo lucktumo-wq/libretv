@@ -17,6 +17,18 @@ export function cmsRequestHeaders(): Record<string, string> {
   return { ...UA_HEADERS };
 }
 
+/**
+ * 读取 Apple CMS 响应并给出可操作的格式错误提示。
+ * 点播源不是任意网页或 Worker 首页：搜索接口必须返回 JSON，且包含 list 数组。
+ */
+export async function readCmsJsonResponse(res: Response): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch {
+    throw new Error('源接口未返回合法 JSON；LibreTV 点播源需要 Apple CMS JSON 接口，响应应包含 list 数组');
+  }
+}
+
 /** 搜索响应 → 统一结果列表 */
 export function parseSearchList(
   data: unknown,
