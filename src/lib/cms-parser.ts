@@ -36,8 +36,8 @@ export function parseSearchList(
 ): SearchResultItem[] {
   if (!data || typeof data !== 'object') throw new Error('API返回的数据格式无效（需要包含 list 数组的 Apple CMS JSON 响应）');
   const list = (data as { list?: unknown }).list;
-  // 部分源站无结果时返回 list: null（而非 []），视为空结果而非格式错误
-  if (list !== null && list !== undefined && !Array.isArray(list)) {
+  // 兼容部分 CMS 空结果返回 list: null；但缺少 list 字段不是有效的搜索响应。
+  if (list === undefined || (list !== null && !Array.isArray(list))) {
     throw new Error('API返回的数据格式无效（需要包含 list 数组的 Apple CMS JSON 响应）');
   }
   return (Array.isArray(list) ? list : []).map((item) => {
