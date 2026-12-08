@@ -35,6 +35,25 @@ describe('Archive Apple CMS Worker', () => {
     expect(fetchImpl.mock.calls[0][0]).toContain('mediatype%3Amovies');
   });
 
+  it('允许访问第 51 页，并使返回页数与可访问上限一致', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(response({
+      response: {
+        numFound: 11895,
+        docs: [{ identifier: 'page-51-film', title: 'Page 51 Film' }],
+      },
+    }));
+    const result = await handleRequest(
+      new Request('https://worker.example/?ac=videolist&wd=star%20wars&pg=51'),
+      fetchImpl,
+    );
+    const body = await result.json();
+    const requestedUrl = new URL(fetchImpl.mock.calls[0][0]);
+
+    expect(result.status).toBe(200);
+    expect(requestedUrl.searchParams.get('page')).toBe('51');
+    expect(body).toMatchObject({ code: 1, page: 51, pagecount: 595, total: 11895 });
+  });
+
   it('将 Archive 元数据中的 MP4 转成可播放详情地址', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(response({
       metadata: { title: 'Sample Film', year: 2024, description: 'A public video' },
