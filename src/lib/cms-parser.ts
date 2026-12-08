@@ -35,7 +35,17 @@ export function parseSearchList(
   source: { key: string; name: string; url: string; isAdult?: boolean }
 ): SearchResultItem[] {
   if (!data || typeof data !== 'object') throw new Error('API返回的数据格式无效（需要包含 list 数组的 Apple CMS JSON 响应）');
-  const list = (data as { list?: unknown }).list;
+  const payload = data as { code?: unknown; msg?: unknown; error?: unknown; list?: unknown };
+  // Apple CMS 的 code=0 表示接口失败；不能因为同时带有 list:[] 就伪装成成功空结果。
+  if (payload.code === 0 || payload.code === '0') {
+    const message = typeof payload.error === 'string' && payload.error
+      ? payload.error
+      : typeof payload.msg === 'string' && payload.msg
+        ? payload.msg
+        : '源接口返回失败状态（code: 0）';
+    throw new Error(message);
+  }
+  const list = payload.list;
   // 兼容部分 CMS 空结果返回 list: null；但缺少 list 字段不是有效的搜索响应。
   if (list === undefined || (list !== null && !Array.isArray(list))) {
     throw new Error('API返回的数据格式无效（需要包含 list 数组的 Apple CMS JSON 响应）');
