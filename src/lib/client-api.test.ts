@@ -57,6 +57,22 @@ describe('api.search 流式回退', () => {
     expect(String(fetchMock.mock.calls[1][0])).toBe('/api/search');
   });
 
+  it('流正常结束但缺少 done 事件时回退到普通 JSON', async () => {
+    const sourceEvent: SearchStreamEvent = {
+      type: 'source',
+      sourceKey: 'test',
+      ok: true,
+      list: [item],
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(ndjsonResponse([sourceEvent]))
+      .mockResolvedValueOnce(jsonResponse(success));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api.search('测试影片', [source], true, { onSource: vi.fn() })).resolves.toEqual(success);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('流中断且普通 JSON 成功时返回完整结果', async () => {
     const partial: SourceSearchOutcome = { sourceKey: 'test', ok: true, list: [item] };
     const brokenStream = new Response(new ReadableStream<Uint8Array>({
@@ -105,6 +121,16 @@ describe('api.search 流式回退', () => {
       signal: controller.signal,
       onSource: vi.fn(),
     })).rejects.toBe(abortError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('503 服务器未配置不会被回退逻辑吞掉', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('window', { dispatchEvent: vi.fn() });
+
+    await expect(api.search('测试影片', [source], true, { onSource: vi.fn() }))
+      .rejects.toMatchObject({ name: 'ApiError', status: 503 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
