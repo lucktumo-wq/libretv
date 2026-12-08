@@ -57,6 +57,10 @@ describe('parseSearchList', () => {
     expect(() => parseSearchList(null, source)).toThrow();
     expect(() => parseSearchList({ list: 'nope' }, source)).toThrow();
     expect(() => parseSearchList({ message: 'Hello' }, source)).toThrow(/Apple CMS JSON/);
+    expect(() => parseSearchList({ code: 0, msg: 'Internet Archive 返回 HTTP 503', list: [] }, source))
+      .toThrow('Internet Archive 返回 HTTP 503');
+    expect(() => parseSearchList({ code: '0', error: '上游不可用', list: [] }, source))
+      .toThrow('上游不可用');
     // 部分源站无结果时明确返回 list: null，仍按空结果兼容
     expect(parseSearchList({ list: null }, source)).toEqual([]);
     expect(parseSearchList({ list: [] }, source)).toEqual([]);
