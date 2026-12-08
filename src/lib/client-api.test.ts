@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, api } from './client-api';
+import { api } from './client-api';
 import type { SearchResponse, SearchStreamEvent, SourceConfig, SourceSearchOutcome } from './types';
 
 const source: SourceConfig = {
