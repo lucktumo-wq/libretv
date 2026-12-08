@@ -65,11 +65,15 @@ async function consumeNdjson<T>(res: Response, onEvent: (event: T) => void): Pro
   const consume = (line: string) => {
     const text = line.trim();
     if (!text) return;
+    let event: T;
     try {
-      onEvent(JSON.parse(text) as T);
+      event = JSON.parse(text) as T;
     } catch {
       // 坏行跳过，不影响其余结果
+      return;
     }
+    // 回调属于业务逻辑：不能把回调自身的异常误判为坏 JSON 行吞掉。
+    onEvent(event);
   };
   for (;;) {
     const { done, value } = await reader.read();
@@ -328,25 +332,70 @@ async function searchStream(
   onSource: (outcome: SourceSearchOutcome) => void,
   signal?: AbortSignal
 ): Promise<SearchResponse> {
-  const res = await fetch('/api/search?stream=1', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ wd, sources, filterAdult }),
-    signal,
-  });
-    throwForAuthStatus(res);
-    if (!res.ok || !res.body) throw new ApiError(`请求失败 (${res.status})`, res.status);
+  const body = JSON.stringify({ wd, sources, filterAdult });
+  const receivedSources: SourceSearchOutcome[] = [];
+  const finalRef: { value: SearchResponse | null } = { value: null };
 
-    // done 事件缺失（流被截断）时退化为空结果，不让整次搜索报错
-    let final: SearchResponse = { list: [], failures: [] };
+  const fallback = async (): Promise<SearchResponse> => {
+    try {
+      return await request<SearchResponse>('/api/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        signal,
+      });
+    } catch (err) {
+      // 不要把登录/服务端配置错误伪装成“部分搜索成功”。
+      if (err instanceof ApiError && (err.status === 401 || err.status === 503)) throw err;
+      const seen = new Set<string>();
+      const list = receivedSources.flatMap((outcome) => outcome.list).filter((item) => {
+        const key = `${item.sourceKey}_${item.vodId}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      const failures = receivedSources
+        .filter((outcome) => !outcome.ok)
+        .map((outcome) => ({
+          sourceKey: outcome.sourceKey,
+          error: outcome.error || '请求失败',
+          timedOut: outcome.timedOut,
+        }));
+      if (list.length > 0 || failures.length > 0) return { list, failures };
+      throw err;
+    }
+  };
+
+  let res: Response;
+  try {
+    res = await fetch('/api/search?stream=1', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err;
+    return fallback();
+  }
+
+  throwForAuthStatus(res);
+  if (!res.ok || !res.body) return fallback();
+
+  try {
     await consumeNdjson<SearchStreamEvent>(res, (event) => {
       if (event.type === 'source') {
+        receivedSources.push(event);
         onSource(event);
       } else if (event.type === 'done') {
-        final = { list: event.list, failures: event.failures };
+        finalRef.value = { list: event.list, failures: event.failures };
       }
     });
-    return final;
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) throw err;
   }
+
+  return finalRef.value ?? fallback();
+}
 
 export type { SearchResponse, SearchResultItem };

@@ -17,16 +17,38 @@ export function cmsRequestHeaders(): Record<string, string> {
   return { ...UA_HEADERS };
 }
 
+/**
+ * 读取 Apple CMS 响应并给出可操作的格式错误提示。
+ * 点播源不是任意网页或 Worker 首页：搜索接口必须返回 JSON，且包含 list 数组。
+ */
+export async function readCmsJsonResponse(res: Response): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch {
+    throw new Error('源接口未返回合法 JSON；LibreTV 点播源需要 Apple CMS JSON 接口，响应应包含 list 数组');
+  }
+}
+
 /** 搜索响应 → 统一结果列表 */
 export function parseSearchList(
   data: unknown,
   source: { key: string; name: string; url: string; isAdult?: boolean }
 ): SearchResultItem[] {
-  if (!data || typeof data !== 'object') throw new Error('API返回的数据格式无效');
-  const list = (data as { list?: unknown }).list;
-  // 部分源站无结果时返回 list: null（而非 []），视为空结果而非格式错误
-  if (list !== null && list !== undefined && !Array.isArray(list)) {
-    throw new Error('API返回的数据格式无效');
+  if (!data || typeof data !== 'object') throw new Error('API返回的数据格式无效（需要包含 list 数组的 Apple CMS JSON 响应）');
+  const payload = data as { code?: unknown; msg?: unknown; error?: unknown; list?: unknown };
+  // Apple CMS 的 code=0 表示接口失败；不能因为同时带有 list:[] 就伪装成成功空结果。
+  if (payload.code === 0 || payload.code === '0') {
+    const message = typeof payload.error === 'string' && payload.error
+      ? payload.error
+      : typeof payload.msg === 'string' && payload.msg
+        ? payload.msg
+        : '源接口返回失败状态（code: 0）';
+    throw new Error(message);
+  }
+  const list = payload.list;
+  // 兼容部分 CMS 空结果返回 list: null；但缺少 list 字段不是有效的搜索响应。
+  if (list === undefined || (list !== null && !Array.isArray(list))) {
+    throw new Error('API返回的数据格式无效（需要包含 list 数组的 Apple CMS JSON 响应）');
   }
   return (Array.isArray(list) ? list : []).map((item) => {
     const vod = item as Record<string, unknown>;
