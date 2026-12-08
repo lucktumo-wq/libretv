@@ -65,11 +65,15 @@ async function consumeNdjson<T>(res: Response, onEvent: (event: T) => void): Pro
   const consume = (line: string) => {
     const text = line.trim();
     if (!text) return;
+    let event: T;
     try {
-      onEvent(JSON.parse(text) as T);
+      event = JSON.parse(text) as T;
     } catch {
       // 坏行跳过，不影响其余结果
+      return;
     }
+    // 回调属于业务逻辑：不能把回调自身的异常误判为坏 JSON 行吞掉。
+    onEvent(event);
   };
   for (;;) {
     const { done, value } = await reader.read();
