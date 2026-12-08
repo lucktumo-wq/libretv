@@ -337,16 +337,47 @@ async function searchStream(
     throwForAuthStatus(res);
     if (!res.ok || !res.body) throw new ApiError(`请求失败 (${res.status})`, res.status);
 
-    // done 事件缺失（流被截断）时退化为空结果，不让整次搜索报错
-    let final: SearchResponse = { list: [], failures: [] };
+    // 网关可能缓冲或截断 NDJSON 流。缺少 done 事件时不能静默返回空列表，
+    // 否则已经收到的源结果会被 React Query 的空 data 覆盖。
+    let final: SearchResponse | null = null;
+    const receivedSources: SourceSearchOutcome[] = [];
     await consumeNdjson<SearchStreamEvent>(res, (event) => {
       if (event.type === 'source') {
+        receivedSources.push(event);
         onSource(event);
       } else if (event.type === 'done') {
         final = { list: event.list, failures: event.failures };
       }
     });
-    return final;
+
+    if (final) return final;
+
+    // 流正常结束却没有 done：尝试普通 JSON 请求，兼容不完整支持流式响应的网关。
+    try {
+      return await request<SearchResponse>('/api/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ wd, sources, filterAdult }),
+        signal,
+      });
+    } catch {
+      // JSON 回退也失败时，至少保留流中已经成功收到的源结果，不把它们清空。
+      const seen = new Set<string>();
+      const list = receivedSources.flatMap((outcome) => outcome.list).filter((item) => {
+        const key = `${item.sourceKey}_${item.vodId}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      const failures = receivedSources
+        .filter((outcome) => !outcome.ok)
+        .map((outcome) => ({
+          sourceKey: outcome.sourceKey,
+          error: outcome.error || '请求失败',
+          timedOut: outcome.timedOut,
+        }));
+      return { list, failures };
+    }
   }
 
 export type { SearchResponse, SearchResultItem };
