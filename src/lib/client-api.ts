@@ -339,20 +339,26 @@ async function searchStream(
 
     // 网关可能缓冲或截断 NDJSON 流。缺少 done 事件时不能静默返回空列表，
     // 否则已经收到的源结果会被 React Query 的空 data 覆盖。
-    let final: SearchResponse | null = null;
     const receivedSources: SourceSearchOutcome[] = [];
-    await consumeNdjson<SearchStreamEvent>(res, (event) => {
-      if (event.type === 'source') {
-        receivedSources.push(event);
-        onSource(event);
-      } else if (event.type === 'done') {
-        final = { list: event.list, failures: event.failures };
-      }
-    });
+    const finalRef: { value: SearchResponse | null } = { value: null };
+    let streamFailed = false;
+    try {
+      await consumeNdjson<SearchStreamEvent>(res, (event) => {
+        if (event.type === 'source') {
+          receivedSources.push(event);
+          onSource(event);
+        } else if (event.type === 'done') {
+          finalRef.value = { list: event.list, failures: event.failures };
+        }
+      });
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      streamFailed = true;
+    }
 
-    if (final) return final;
+    if (finalRef.value) return finalRef.value;
 
-    // 流正常结束却没有 done：尝试普通 JSON 请求，兼容不完整支持流式响应的网关。
+    // 流被网关截断或缺少 done：尝试普通 JSON 请求，兼容不完整支持流式响应的网关。
     try {
       return await request<SearchResponse>('/api/search', {
         method: 'POST',
@@ -360,7 +366,7 @@ async function searchStream(
         body: JSON.stringify({ wd, sources, filterAdult }),
         signal,
       });
-    } catch {
+    } catch (fallbackError) {
       // JSON 回退也失败时，至少保留流中已经成功收到的源结果，不把它们清空。
       const seen = new Set<string>();
       const list = receivedSources.flatMap((outcome) => outcome.list).filter((item) => {
@@ -376,7 +382,9 @@ async function searchStream(
           error: outcome.error || '请求失败',
           timedOut: outcome.timedOut,
         }));
-      return { list, failures };
+      if (list.length > 0 || failures.length > 0) return { list, failures };
+      if (streamFailed) throw fallbackError;
+      throw fallbackError;
     }
   }
 
