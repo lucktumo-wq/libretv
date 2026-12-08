@@ -1,6 +1,6 @@
 const IA_ORIGIN = 'https://archive.org';
 const PAGE_SIZE = 20;
-const MAX_PAGE = 50;
+const MAX_PAGE = 1000;
 const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'webm', 'mov', 'ogv', 'avi', 'mpg', 'mpeg', 'mkv']);
 
 function json(data, status = 200) {
@@ -78,6 +78,7 @@ async function searchVideos(url, fetchImpl) {
   if (!response || !Array.isArray(response.docs)) throw new Error('Internet Archive 搜索响应格式异常');
 
   const total = Math.max(0, Number(response.numFound) || 0);
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const list = response.docs
     .filter((item) => item && typeof item.identifier === 'string' && item.identifier)
     .map((item) => ({
@@ -93,7 +94,7 @@ async function searchVideos(url, fetchImpl) {
     code: 1,
     msg: 'ok',
     page,
-    pagecount: Math.max(1, Math.ceil(total / PAGE_SIZE)),
+    pagecount: Math.min(MAX_PAGE, totalPages),
     limit: PAGE_SIZE,
     total,
     list,
