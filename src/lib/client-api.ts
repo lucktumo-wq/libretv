@@ -341,7 +341,6 @@ async function searchStream(
     // 否则已经收到的源结果会被 React Query 的空 data 覆盖。
     const receivedSources: SourceSearchOutcome[] = [];
     const finalRef: { value: SearchResponse | null } = { value: null };
-    let streamFailed = false;
     try {
       await consumeNdjson<SearchStreamEvent>(res, (event) => {
         if (event.type === 'source') {
@@ -353,7 +352,6 @@ async function searchStream(
       });
     } catch (err) {
       if (signal?.aborted) throw err;
-      streamFailed = true;
     }
 
     if (finalRef.value) return finalRef.value;
@@ -383,7 +381,6 @@ async function searchStream(
           timedOut: outcome.timedOut,
         }));
       if (list.length > 0 || failures.length > 0) return { list, failures };
-      if (streamFailed) throw fallbackError;
       throw fallbackError;
     }
   }
