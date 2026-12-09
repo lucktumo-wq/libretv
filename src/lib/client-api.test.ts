@@ -75,9 +75,14 @@ describe('api.search 流式回退', () => {
 
   it('流中断且普通 JSON 成功时返回完整结果', async () => {
     const partial: SourceSearchOutcome = { sourceKey: 'test', ok: true, list: [item] };
+    // 注意：ReadableStream 一旦 error()，尚未被读走的已入队数据会被丢弃。
+    // 因此必须先让 reader 读走这一行，再在 pull() 里触发中断，
+    // 否则这行 source 事件永远到不了消费方，onSource 一次也不会被调用。
     const brokenStream = new Response(new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: 'source', ...partial }) + '\n'));
+      },
+      pull(controller) {
         controller.error(new Error('connection reset'));
       },
     }), { headers: { 'Content-Type': 'application/x-ndjson' } });
@@ -94,9 +99,14 @@ describe('api.search 流式回退', () => {
 
   it('流中断且回退失败时保留已收到的部分结果', async () => {
     const partial: SourceSearchOutcome = { sourceKey: 'test', ok: true, list: [item] };
+    // 注意：ReadableStream 一旦 error()，尚未被读走的已入队数据会被丢弃。
+    // 因此必须先让 reader 读走这一行，再在 pull() 里触发中断，
+    // 否则这行 source 事件永远到不了消费方，onSource 一次也不会被调用。
     const brokenStream = new Response(new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(new TextEncoder().encode(JSON.stringify({ type: 'source', ...partial }) + '\n'));
+      },
+      pull(controller) {
         controller.error(new Error('connection reset'));
       },
     }), { headers: { 'Content-Type': 'application/x-ndjson' } });
