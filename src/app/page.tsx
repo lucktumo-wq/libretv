@@ -109,10 +109,13 @@ function HomeContent() {
       const enabledSources = querySources.filter(
         (s) => !isSourceDisabled({ sourceHealth: useAppStore.getState().sourceHealth }, s.key)
       );
-      // 全部源都被健康度暂停时不能直接返回空结果——那样服务端修好后用户也
-      // 永远搜不到，只能手动恢复。此时忽略暂停、全量重试一次（自愈探活）：
-      // 成功源的健康度会随之清零恢复。
-      const sources = enabledSources.length > 0 ? enabledSources : querySources;
+      // 源被健康度大面积暂停时不能只搜剩下几个——服务端修好后用户也恢复
+      // 不了，只能手动恢复或等到期。暂停数不少于可用数时忽略暂停、全量
+      // 重试一次（自愈探活）：成功源的健康度会随之清零恢复。
+      const sources =
+        enabledSources.length > 0 && enabledSources.length > querySources.length - enabledSources.length
+          ? enabledSources
+          : querySources;
       if (sources.length === 0) return { list: [], failures: [] };
       // 健康度整批记录而非逐源记录：逐源记录时 store 看不到「全源一起失败」
       // 的系统性故障，会把本站的问题逐个记到源头上暂停全部源。

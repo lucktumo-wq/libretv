@@ -325,8 +325,43 @@ export interface SearchFailure {
   timedOut?: boolean;
 }
 
-/** 聚合搜索流式消费：逐源回调 + 最终聚合结果（NDJSON 行协议，同 liveProbeStream） */
+/**
+ * 聚合搜索分批：每批最多 6 个源、批间并行，各批是独立的服务端调用。
+ * Cloudflare Workers 免费版单次调用子请求上限 50，16 源挤在一次调用里
+ * （fetch + 重定向逐跳校验）容易大面积失败；分批后每批远离上限，
+ * 且一批出问题不拖垮其他批。逐源回调与最终聚合语义不变。
+ */
+const SEARCH_BATCH_SIZE = 6;
+
 async function searchStream(
+  wd: string,
+  sources: SourceConfig[],
+  filterAdult: boolean,
+  onSource: (outcome: SourceSearchOutcome) => void,
+  signal?: AbortSignal
+): Promise<SearchResponse> {
+  if (sources.length <= SEARCH_BATCH_SIZE) {
+    return searchStreamBatch(wd, sources, filterAdult, onSource, signal);
+  }
+  const batches: SourceConfig[][] = [];
+  for (let i = 0; i < sources.length; i += SEARCH_BATCH_SIZE) {
+    batches.push(sources.slice(i, i + SEARCH_BATCH_SIZE));
+  }
+  const results = await Promise.all(
+    batches.map((batch) => searchStreamBatch(wd, batch, filterAdult, onSource, signal))
+  );
+  const seen = new Set<string>();
+  const list = results.flatMap((r) => r.list).filter((item) => {
+    const key = `${item.sourceKey}_${item.vodId}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return { list, failures: results.flatMap((r) => r.failures) };
+}
+
+/** 单批聚合搜索流式消费：逐源回调 + 最终聚合结果（NDJSON 行协议，同 liveProbeStream） */
+async function searchStreamBatch(
   wd: string,
   sources: SourceConfig[],
   filterAdult: boolean,

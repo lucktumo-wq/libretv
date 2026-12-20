@@ -89,6 +89,15 @@ export function isValidProxyUrl(urlString: string): boolean {
   }
 }
 
+/** 是否运行在 Cloudflare Workers（与 runWithSSRFProtection 同一判断） */
+export function isWorkersRuntime(): boolean {
+  return typeof (globalThis as { WebSocketPair?: unknown }).WebSocketPair !== 'undefined';
+}
+
+/** hostname → 是否被 DNS 校验拦截的短期缓存，避免同一源反复 lookup */
+const dnsVerdictCache = new Map<string, { blocked: boolean; expiresAt: number }>();
+const DNS_VERDICT_TTL_MS = 10 * 60 * 1000;
+
 /** DNS 解析后校验目标主机名是否解析到内网/保留地址 */
 export async function isBlockedByDNS(urlString: string): Promise<boolean> {
   try {
@@ -96,8 +105,18 @@ export async function isBlockedByDNS(urlString: string): Promise<boolean> {
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) || hostname.includes(':')) {
       return isPrivateIP(hostname);
     }
+    // Workers 上 node:dns 的 lookup 走 DoH，计入单次调用 50 个子请求上限：
+    // 16 源搜索时每源校验两次 = 32 个 lookup + 16 个 fetch ≈ 48，
+    // 再加重定向逐跳校验直接破上限，表现为大面积源失败（实测 11/12 失败）。
+    // Workers 平台 fetch 本身无法连接私网地址，字面量 IP/主机名校验仍在
+    // isValidProxyUrl 里保留，跳过 DNS lookup 不打开内网通道。
+    if (isWorkersRuntime()) return false;
+    const cached = dnsVerdictCache.get(hostname);
+    if (cached && cached.expiresAt > Date.now()) return cached.blocked;
     const result = await dns.lookup(hostname, { all: true });
-    return result.some((r) => isPrivateIP(r.address));
+    const blocked = result.some((r) => isPrivateIP(r.address));
+    dnsVerdictCache.set(hostname, { blocked, expiresAt: Date.now() + DNS_VERDICT_TTL_MS });
+    return blocked;
   } catch {
     return false; // 解析失败不阻断，交给后续请求处理
   }

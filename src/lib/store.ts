@@ -749,11 +749,14 @@ export const useAppStore = create<AppState>()(
 
       recordSourceHealth: (outcomes) => {
         if (outcomes.length === 0) return [];
-        // 系统性故障保护：一次搜索里所有源一起失败（≥3 个源全灭），
-        // 几乎不可能是源站同时挂掉，而是本站/部署层的问题
-        // （实测：子请求超限时 16 源全报失败，健康度把全部源暂停，
-        // 服务端修好后用户仍搜不到）。这种批次只记录错误，不计连续失败、不停用。
-        const systemicFailure = outcomes.length >= 3 && outcomes.every((o) => !o.ok);
+        // 系统性故障保护：一次搜索里大面积源一起失败，几乎不可能是源站
+        // 同时挂掉，而是本站/部署层的问题（实测两次：子请求超限时先是
+        // 16 源全灭，后是 12 源里 11 个失败、仅 1 个成功——只认「全灭」
+        // 会漏掉后者，照样把源逐个暂停 30 分钟）。失败占比 ≥60% 且
+        // 失败数 ≥3 即按系统性故障处理：只记录错误，不计连续失败、不停用。
+        const failedCount = outcomes.filter((o) => !o.ok).length;
+        const systemicFailure =
+          outcomes.length >= 3 && failedCount >= 3 && failedCount / outcomes.length >= 0.6;
         const now = Date.now();
         const health: Record<string, SourceHealthEntry> = {};
         // 顺带清理陈旧条目：超过 7 天没再参与过搜索的源，其惩罚等级一并作废

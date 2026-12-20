@@ -69,6 +69,8 @@ describe('parseSearchList', () => {
   it('禁关键词搜索的源（code:0 暂不支持搜索）按空结果处理，不算失败', () => {
     expect(parseSearchList({ code: 0, msg: '暂不支持搜索' }, source)).toEqual([]);
     expect(parseSearchList({ code: '0', error: '不支持搜索' }, source)).toEqual([]);
+    // 茅台实测形态：code:1002 + 英文禁搜说明
+    expect(parseSearchList({ code: 1002, msg: 'Current API forbids keyword search', list: [] }, source)).toEqual([]);
   });
 });
 

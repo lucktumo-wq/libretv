@@ -22,9 +22,15 @@ export function cmsRequestHeaders(): Record<string, string> {
  * 点播源不是任意网页或 Worker 首页：搜索接口必须返回 JSON，且包含 list 数组。
  */
 export async function readCmsJsonResponse(res: Response): Promise<unknown> {
+  const text = await res.text();
   try {
-    return await res.json();
+    return JSON.parse(text);
   } catch {
+    // 天涯等源禁搜时直接回纯文本「暂不支持搜索」，不是 JSON；
+    // 归一化成 code:0 形态，交给 parseSearchList 按空结果处理，不算失败。
+    if (/暂不支持搜索|不支持搜索|禁止搜索/.test(text)) {
+      return { code: 0, msg: text.trim() };
+    }
     throw new Error('源接口未返回合法 JSON；LibreTV 点播源需要 Apple CMS JSON 接口，响应应包含 list 数组');
   }
 }
@@ -36,6 +42,12 @@ export function parseSearchList(
 ): SearchResultItem[] {
   if (!data || typeof data !== 'object') throw new Error('API返回的数据格式无效（需要包含 list 数组的 Apple CMS JSON 响应）');
   const payload = data as { code?: unknown; msg?: unknown; error?: unknown; list?: unknown };
+  // 茅台实测 code:1002 + "Current API forbids keyword search"：禁搜源按空结果，
+  // 不进 failures、不触发健康度暂停（与 code:0 禁搜同一口径）。
+  const topMessage = typeof payload.msg === 'string' ? payload.msg : '';
+  if (/forbids?\s+keyword\s+search|keyword\s+search[^a-z]*(not|un)supported|暂不支持搜索|不支持搜索|禁止搜索/i.test(topMessage)) {
+    return [];
+  }
   // Apple CMS 的 code=0 表示接口失败；不能因为同时带有 list:[] 就伪装成成功空结果。
   if (payload.code === 0 || payload.code === '0') {
     const message = typeof payload.error === 'string' && payload.error

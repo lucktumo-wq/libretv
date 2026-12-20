@@ -351,6 +351,17 @@ describe('点播源自动停用阶梯', () => {
     }
   });
 
+  it('系统性故障（大面积失败、仅个别成功）同样不计连续失败、不停用', () => {
+    // 实测形态：12 源参与、11 失败、1 成功（子请求超限竞速）
+    const batch = [okOutcome('a'), ...['b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l'].map(fail)];
+    expect(store().recordSourceHealth(batch)).toEqual([]);
+    expect(store().recordSourceHealth(batch)).toEqual([]);
+    for (const k of ['b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l']) {
+      expect(isSourceDisabled(store(), k)).toBe(false);
+      expect(store().sourceHealth[k].failStreak).toBe(0);
+    }
+  });
+
   it('成功后立即清除停用标记与失败连击', () => {
     failTwice('a');
     expect(isSourceDisabled(store(), 'a')).toBe(true);
