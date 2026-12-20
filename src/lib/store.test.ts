@@ -341,6 +341,16 @@ describe('点播源自动停用阶梯', () => {
     expect(events[0]).toMatchObject({ level: 2, permanent: false });
   });
 
+  it('系统性故障（≥3 源全灭）不计连续失败、不停用任何源', () => {
+    const batch = [fail('a'), fail('b'), fail('c'), fail('d')];
+    expect(store().recordSourceHealth(batch)).toEqual([]);
+    expect(store().recordSourceHealth(batch)).toEqual([]);
+    for (const k of ['a', 'b', 'c', 'd']) {
+      expect(isSourceDisabled(store(), k)).toBe(false);
+      expect(store().sourceHealth[k].failStreak).toBe(0);
+    }
+  });
+
   it('成功后立即清除停用标记与失败连击', () => {
     failTwice('a');
     expect(isSourceDisabled(store(), 'a')).toBe(true);
