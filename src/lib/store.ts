@@ -426,8 +426,27 @@ export const useAppStore = create<AppState>()(
       setSelectedKeys: (keys) => set({ selectedKeys: keys }),
 
       setEnvSources: (list) => {
+        // 旧版位置 key（env_0、env_1…）迁移：按当前下发顺序把持久化的
+        // 勾选/已见/健康度映射到新的 URL 哈希 key，避免升级后状态错位或丢失。
+        // 仅当旧 key 存在且新 key 与之不同才迁移，重复调用幂等。
+        const legacyMap = new Map<string, string>();
+        list.forEach((s, i) => {
+          const legacy = `env_${i}`;
+          if (legacy !== s.key) legacyMap.set(legacy, s.key);
+        });
+        const migrateKey = (k: string) => legacyMap.get(k) ?? k;
+        const state = get();
+        const migratedSelected = [...new Set(state.selectedKeys.map(migrateKey))];
+        const migratedSeen = [...new Set(state.envKeysSeen.map(migrateKey))];
+        let migratedHealth = state.sourceHealth;
+        if (Object.keys(state.sourceHealth).some((k) => legacyMap.has(k))) {
+          migratedHealth = {};
+          for (const [k, v] of Object.entries(state.sourceHealth)) {
+            migratedHealth[migrateKey(k)] = v;
+          }
+        }
         // 预置源首次出现时自动勾选（开箱即搜）；用户此后取消勾选不会被反复勾回
-        const seen = new Set(get().envKeysSeen);
+        const seen = new Set(migratedSeen);
         const freshKeys = list.map((s) => s.key).filter((k) => !seen.has(k));
         // 成人内容过滤开启时，成人预置源不自动勾选
         const toSelect = freshKeys.filter((k) => {
@@ -436,8 +455,9 @@ export const useAppStore = create<AppState>()(
         });
         set({
           envSources: list,
-          envKeysSeen: [...get().envKeysSeen, ...freshKeys],
-          selectedKeys: [...get().selectedKeys, ...toSelect],
+          envKeysSeen: [...migratedSeen, ...freshKeys],
+          selectedKeys: [...migratedSelected, ...toSelect],
+          sourceHealth: migratedHealth,
         });
       },
 
@@ -729,6 +749,11 @@ export const useAppStore = create<AppState>()(
 
       recordSourceHealth: (outcomes) => {
         if (outcomes.length === 0) return [];
+        // 系统性故障保护：一次搜索里所有源一起失败（≥3 个源全灭），
+        // 几乎不可能是源站同时挂掉，而是本站/部署层的问题
+        // （实测：子请求超限时 16 源全报失败，健康度把全部源暂停，
+        // 服务端修好后用户仍搜不到）。这种批次只记录错误，不计连续失败、不停用。
+        const systemicFailure = outcomes.length >= 3 && outcomes.every((o) => !o.ok);
         const now = Date.now();
         const health: Record<string, SourceHealthEntry> = {};
         // 顺带清理陈旧条目：超过 7 天没再参与过搜索的源，其惩罚等级一并作废
@@ -740,7 +765,13 @@ export const useAppStore = create<AppState>()(
           const prev = health[o.sourceKey];
           // 停用期已过 → 上一次的连续失败已被「停用 + 恢复」打断，重新从 1 开始累计
           const interrupted = !!prev?.disabledUntil && prev.disabledUntil <= now;
-          const failStreak = o.ok ? 0 : interrupted ? 1 : (prev?.failStreak ?? 0) + 1;
+          const failStreak = o.ok
+            ? 0
+            : systemicFailure
+              ? (prev?.failStreak ?? 0)
+              : interrupted
+                ? 1
+                : (prev?.failStreak ?? 0) + 1;
           // 成功一次即降一级（而非清零）：偶发抽风的源会自己降回来，
           // 从未成功过的死源才会一路升到长期停用
           const disableCount = o.ok
@@ -756,7 +787,13 @@ export const useAppStore = create<AppState>()(
             disableCount,
             timestamp: now,
           };
-          if (!o.ok && failStreak >= SOURCE_DISABLE_THRESHOLD) {
+          if (systemicFailure && prev) {
+            // 系统性故障批次不改变既有停用状态
+            entry.disabledUntil = prev.disabledUntil;
+            entry.permanent = prev.permanent;
+            entry.disableCount = prev.disableCount;
+          }
+          if (!o.ok && !systemicFailure && failStreak >= SOURCE_DISABLE_THRESHOLD) {
             const alreadyDisabled = prev?.permanent === true || (prev?.disabledUntil ?? 0) > now;
             if (alreadyDisabled) {
               // 已在停用期内（正常不会参与搜索，此处仅作防御）：保持原等级与截止时间

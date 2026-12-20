@@ -34,6 +34,24 @@ const SEARCH_MAX_PAGES = (() => {
 })();
 
 /**
+ * 单次搜索的子请求总预算。Cloudflare Workers 免费版单次调用上限 50 个子请求，
+ * 超限后每个源都报 "Too many subrequests" 全军覆没（16 源 × 5 页 = 80 实测爆过）。
+ * 每源页数必须按源数摊薄总预算，而不是只看 SEARCH_MAX_PAGES 的固定值；
+ * 预算留出重定向逐跳的余量。SEARCH_SUBREQUEST_BUDGET 可配（付费版可调高）。
+ */
+const SEARCH_SUBREQUEST_BUDGET = (() => {
+  const n = parseInt(process.env.SEARCH_SUBREQUEST_BUDGET || '36', 10);
+  if (!Number.isFinite(n)) return 36;
+  return Math.min(1000, Math.max(1, n));
+})();
+
+/** 按源数摊薄预算后的每源页数上限（至少 1 页，保证每个源都有机会出结果） */
+function pagesPerSource(sourceCount: number): number {
+  if (sourceCount <= 0) return SEARCH_MAX_PAGES;
+  return Math.max(1, Math.min(SEARCH_MAX_PAGES, Math.floor(SEARCH_SUBREQUEST_BUDGET / sourceCount)));
+}
+
+/**
  * 单源总死线（毫秒）：该源所有分页请求必须在时限内完成，到点中断在途请求并标记超时。
  * 没有它时慢源最坏要等「首页 8s + 后续页并行 8s」，拖垮整体响应。
  * 环境变量 SEARCH_SOURCE_TIMEOUT_MS 可配，默认 10s。
@@ -56,7 +74,7 @@ function isTimeoutError(err: unknown): boolean {
  * 整源受 SEARCH_SOURCE_TIMEOUT_MS 总死线约束。
  * 旧版在浏览器里打满 N 个请求（暴露用户 IP、无法缓存、超时失控），现全部上移。
  */
-async function searchSource(source: SourceConfig, wd: string): Promise<SourceSearchOutcome> {
+async function searchSource(source: SourceConfig, wd: string, maxPages: number): Promise<SourceSearchOutcome> {
   const start = Date.now();
   const finish = (outcome: Omit<SourceSearchOutcome, 'ms'>): SourceSearchOutcome => ({
     ...outcome,
@@ -107,7 +125,7 @@ async function searchSource(source: SourceConfig, wd: string): Promise<SourceSea
     const list = parseSearchList(first, source);
     // 源站真实总页数与配置上限取较小者；pagecount 缺失或非法时视为 1 页
     const rawPageCount = parseInt(String((first as { pagecount?: unknown }).pagecount ?? '1'), 10);
-    const pageCount = Math.min(Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1, SEARCH_MAX_PAGES);
+    const pageCount = Math.min(Number.isFinite(rawPageCount) ? Math.max(1, rawPageCount) : 1, maxPages);
     if (pageCount > 1) {
       const extraPages = await Promise.all(
         Array.from({ length: pageCount - 1 }, (_, i) => i + 2).map(async (page) => {
@@ -224,7 +242,7 @@ export async function POST(req: Request) {
 
   const isStream = new URL(req.url).searchParams.get('stream') === '1';
   if (!isStream) {
-    const outcomes = await Promise.all(sources.map((source) => searchSource(source, wd)));
+    const outcomes = await Promise.all(sources.map((source) => searchSource(source, wd, pagesPerSource(sources.length))));
     const payload = aggregateOutcomes(outcomes, wd, filterAdult);
     setCache(cacheKey, payload, SEARCH_CACHE_TTL);
     return NextResponse.json(payload);
@@ -247,7 +265,7 @@ export async function POST(req: Request) {
       const outcomes: SourceSearchOutcome[] = new Array(sources.length);
       await Promise.all(
         sources.map(async (source, i) => {
-          const outcome = await searchSource(source, wd);
+          const outcome = await searchSource(source, wd, pagesPerSource(sources.length));
           outcomes[i] = outcome;
           // 中间结果与最终结果共用去重和过滤规则，避免无关/成人条目短暂出现在页面上。
           const { list } = aggregateOutcomes([outcome], wd, filterAdult);

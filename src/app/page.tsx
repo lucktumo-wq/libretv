@@ -60,7 +60,8 @@ function HomeContent() {
   const sourceName = (key: string) =>
     customAPIs.find((a) => a.key === key)?.name ??
     envSources.find((a) => a.key === key)?.name ??
-    key;
+    // 预置源名单未加载完时不要把 env_12 这样的裸 key 显示给用户
+    (/^env_/.test(key) ? '预置源' : key);
 
   /**
    * 本次搜索「配置层面」实际参与的源：去重复、校验 URL、排除停用订阅。
@@ -101,29 +102,40 @@ function HomeContent() {
   const searchQuery = useQuery({
     queryKey: ['search', urlQuery, querySourceSignature, yellowFilter],
     // 与 runSearch 的截断规则保持一致：顶栏搜索 / 手动构造长链接不会绕过上限
-    queryFn: ({ signal }) => {
+    queryFn: async ({ signal }) => {
       setStreamedOutcomes([]);
       // 健康度取「请求发起时」的快照：后续 onSource 改写不会改 queryKey，
       // 也不会让分母/空状态在搜索半途缩水。
-      const sources = querySources.filter(
+      const enabledSources = querySources.filter(
         (s) => !isSourceDisabled({ sourceHealth: useAppStore.getState().sourceHealth }, s.key)
       );
+      // 全部源都被健康度暂停时不能直接返回空结果——那样服务端修好后用户也
+      // 永远搜不到，只能手动恢复。此时忽略暂停、全量重试一次（自愈探活）：
+      // 成功源的健康度会随之清零恢复。
+      const sources = enabledSources.length > 0 ? enabledSources : querySources;
       if (sources.length === 0) return { list: [], failures: [] };
-      return api.search(urlQuery.slice(0, 100), sources, yellowFilter, {
+      // 健康度整批记录而非逐源记录：逐源记录时 store 看不到「全源一起失败」
+      // 的系统性故障，会把本站的问题逐个记到源头上暂停全部源。
+      const outcomes: SourceSearchOutcome[] = [];
+      const result = await api.search(urlQuery.slice(0, 100), sources, yellowFilter, {
         signal,
-        // 逐源结算即更新：结果边搜边渲染，同时滚动健康度
+        // 逐源结算即更新：结果边搜边渲染
         onSource: (outcome) => {
+          outcomes.push(outcome);
           setStreamedOutcomes((prev) => [...prev, outcome]);
-          for (const ev of useAppStore.getState().recordSourceHealth([outcome])) {
-            toast(
-              ev.permanent
-                ? `「${sourceName(ev.key)}」多次失败，已停止参与搜索，可在设置中恢复`
-                : `「${sourceName(ev.key)}」连续超时/失败，已停用 ${formatDisableTtl(ev.ttlMs ?? 0)}`,
-              'warning'
-            );
-          }
         },
       });
+      if (outcomes.length > 0) {
+        for (const ev of useAppStore.getState().recordSourceHealth(outcomes)) {
+          toast(
+            ev.permanent
+              ? `「${sourceName(ev.key)}」多次失败，已停止参与搜索，可在设置中恢复`
+              : `「${sourceName(ev.key)}」连续超时/失败，已停用 ${formatDisableTtl(ev.ttlMs ?? 0)}`,
+            'warning'
+          );
+        }
+      }
+      return result;
     },
     enabled: Boolean(urlQuery) && querySources.length > 0,
     // 5 分钟内从播放页返回时直接使用缓存，不重新搜索（服务端另有 60s 结果缓存兜底）

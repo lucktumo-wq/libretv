@@ -1,4 +1,11 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+
+// SSRF 的 DNS 校验在 fake-ip 代理环境（198.18/15）会把所有域名判为私网，
+// 测试须 mock DNS 为公网地址才与运行环境无关。
+vi.mock('node:dns/promises', () => ({
+  default: { lookup: async () => [{ address: '93.184.216.34', family: 4 }] },
+}));
+
 import { POST } from './route';
 import { SESSION_COOKIE, signSession } from '@/lib/auth';
 import type { SearchResponse, SearchStreamEvent, SourceConfig } from '@/lib/types';
@@ -191,6 +198,34 @@ describe('POST /api/search', () => {
     expect(JSON.parse((await cachedStream.text()).trim())).toEqual({ type: 'done', list: [], failures: [] });
     const fresh = await POST(makeRequest({ ...body, sources: [{ ...body.sources[0], url: body.sources[0].url + '/fresh' }] }));
     expect(await fresh.json()).toEqual({ list: [], failures: [] });
+  });
+
+  it('16 源 × 多页时子请求总数不超过预算（防 Cloudflare 免费版 50 上限全灭）', async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('no-search')) {
+        return new Response(JSON.stringify({ code: 0, msg: '暂不支持搜索' }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        cmsList([{ vod_id: 1, vod_name: '预算剧', type_name: '国产剧' }], 5),
+        { headers: { 'content-type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const sources = Array.from({ length: 16 }, (_, i) => ({
+      key: `s${i}`,
+      name: `源${i}`,
+      url: `https://cms${i}.example.com/${i === 15 ? 'no-search' : 'api.php'}`,
+    }));
+    const res = await POST(makeRequest({ wd: '预算剧', sources, filterAdult: true }));
+    const data = (await res.json()) as { list: unknown[]; failures: unknown[] };
+    expect(data.list.length).toBeGreaterThan(0);
+    // 禁搜源按空结果处理，不进 failures
+    expect(data.failures).toEqual([]);
+    // 16 源摊薄 36 预算 → 每源至多 2 页，总请求 ≤ 32
+    expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(36);
   });
 
   it('未登录返回 401，未配置密码返回 503', async () => {
